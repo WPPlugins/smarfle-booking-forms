@@ -2,9 +2,9 @@
 Contributors: rathly
 Tags: booking, appointments, contact form, leads, crm
 Requires at least: 6.4
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,10 @@ Only if you choose to: the setup asks once, and nothing is shown unless you say 
 4. A website booking as a job request in Smarfle.
 
 == Changelog ==
+
+= 1.0.2 =
+* Visitor details saved while Smarfle was briefly unreachable are resent only to the Smarfle connection they were taken for, and are deleted when you disconnect.
+* The optional "Powered by Smarfle" line now asks its own question for each Smarfle plugin (it stays off until you say yes).
 
 = 1.0.1 =
 * The visitor's IP address and browser are sent only when the visitor agrees to text messages.

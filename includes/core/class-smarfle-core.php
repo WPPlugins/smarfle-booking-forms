@@ -112,17 +112,42 @@ final class Smarfle_Core {
 	 * A Smarfle plugin announces itself (slug, name, version and its section on the Smarfle page).
 	 *
 	 * @param string $slug Plugin slug, for example smarfle-booking-forms.
-	 * @param array  $args name, version, section (callable printing the plugin's checklist).
+	 * @param array  $args name, version, section (callable printing the plugin's checklist), credit_question (callable
+	 *                     returning the plugin's own "Powered by Smarfle" question, naming its own blocks; called on
+	 *                     the Smarfle page, after init, so translations load in time; none = the plugin never shows
+	 *                     the line).
 	 */
 	public function register_plugin( $slug, $args ) {
 		$this->plugins[ sanitize_key( $slug ) ] = wp_parse_args(
 			$args,
 			array(
-				'name'    => $slug,
-				'version' => '0.0.0',
-				'section' => null,
+				'name'            => $slug,
+				'version'         => '0.0.0',
+				'section'         => null,
+				'credit_question' => null,
 			)
 		);
+	}
+
+	/**
+	 * A plugin's own "Powered by Smarfle" question, or '' when the plugin never shows the line.
+	 *
+	 * @param array $plugin A registered plugin.
+	 * @return string
+	 */
+	private function credit_question( $plugin ) {
+		return is_callable( $plugin['credit_question'] ) ? (string) call_user_func( $plugin['credit_question'] ) : '';
+	}
+
+	/**
+	 * Whether a plugin can show the "Powered by Smarfle" line: it asks its own question, or it is a released
+	 * Booking & Forms copy (core 1.3.2 and older registers no question but still shows the line after the old yes).
+	 *
+	 * @param string $slug Plugin slug.
+	 * @return bool
+	 */
+	private function shows_credit( $slug ) {
+		return isset( $this->plugins[ $slug ] ) && ( is_callable( $this->plugins[ $slug ]['credit_question'] ) || 'smarfle-booking-forms' === $slug );
 	}
 
 	/**
@@ -179,7 +204,8 @@ final class Smarfle_Core {
 		return wp_parse_args(
 			is_array( $saved ) ? $saved : array(),
 			array(
-				'credit'         => '',
+				'credit'         => '', // Answer saved by core 1.3.2 and older (asked about forms only).
+				'credits'        => array(), // Plugin slug => 'yes' or 'no', one answer per plugin.
 				'fallback_email' => '',
 			)
 		);
@@ -341,6 +367,8 @@ final class Smarfle_Core {
 			false
 		);
 		wp_clear_scheduled_hook( self::CRON_WEEKLY );
+		// Visitors' details waiting to be resent belong to the old connection only.
+		Smarfle_Fallback::clear();
 		/**
 		 * The connection is gone: plugins drop what they kept from Smarfle.
 		 */
@@ -473,15 +501,167 @@ final class Smarfle_Core {
 		return '<div ' . get_block_wrapper_attributes() . '>' . $html . '</div>';
 	}
 
+	/* ------------------------------------------------------------------ Escaping helpers shared by every plugin */
+
+	/**
+	 * The tags and attributes a Smarfle renderer may print, for wp_kses() at the point of output (Elementor widgets
+	 * and anything else that echoes a renderer's HTML). One list for every plugin, so each echo is escaped the same way.
+	 *
+	 * @return array wp_kses allowed HTML.
+	 */
+	public static function allowed_html() {
+		$common = array(
+			'class'        => true,
+			'id'           => true,
+			'role'         => true,
+			'hidden'       => true,
+			'tabindex'     => true,
+			'aria-hidden'  => true,
+			'aria-label'   => true,
+			'aria-live'    => true,
+			'aria-pressed' => true,
+			'data-*'       => true,
+		);
+		$field  = array_merge(
+			$common,
+			array(
+				'type'         => true,
+				'name'         => true,
+				'value'        => true,
+				'min'          => true,
+				'max'          => true,
+				'step'         => true,
+				'required'     => true,
+				'maxlength'    => true,
+				'autocomplete' => true,
+				'checked'      => true,
+				'placeholder'  => true,
+				'rows'         => true,
+				'disabled'     => true,
+			)
+		);
+		$tags   = array( 'section', 'div', 'p', 'span', 'h2', 'h3', 'strong', 'small', 'ul', 'li', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'template' );
+		$html   = array( 'br' => array() );
+		foreach ( $tags as $tag ) {
+			$html[ $tag ] = $common;
+		}
+		$html['a']        = array_merge(
+			$common,
+			array(
+				'href'   => true,
+				'target' => true,
+				'rel'    => true,
+			)
+		);
+		$html['img']      = array_merge(
+			$common,
+			array(
+				'src'            => true,
+				'alt'            => true,
+				'width'          => true,
+				'height'         => true,
+				'loading'        => true,
+				'decoding'       => true,
+				'referrerpolicy' => true,
+			)
+		);
+		$html['label']    = array_merge( $common, array( 'for' => true ) );
+		$html['form']     = array_merge( $common, array( 'novalidate' => true ) );
+		$html['input']    = $field;
+		$html['textarea'] = $field;
+		$html['button']   = array_merge(
+			$common,
+			array(
+				'type'     => true,
+				'disabled' => true,
+			)
+		);
+		return $html;
+	}
+
+	/**
+	 * Consent wording, word for word as Smarfle gave it, with Privacy Policy, Terms and SMS Policy linked. Links are
+	 * built from the plain text (first time each phrase appears, never overlapping), so nothing is ever replaced inside
+	 * markup that was already added and a policy address can never break the HTML.
+	 *
+	 * @param string $text    Wording.
+	 * @param array  $consent Consent info (privacy_url, terms_url, sms_policy_url).
+	 * @return string Escaped HTML.
+	 */
+	public static function linked_consent( $text, $consent ) {
+		$plain = (string) $text;
+		$links = array(
+			'SMS Policy'     => isset( $consent['sms_policy_url'] ) ? (string) $consent['sms_policy_url'] : '',
+			'Privacy Policy' => isset( $consent['privacy_url'] ) ? (string) $consent['privacy_url'] : '',
+			'Terms'          => isset( $consent['terms_url'] ) ? (string) $consent['terms_url'] : '',
+		);
+		$found = array();
+		foreach ( $links as $words => $url ) {
+			if ( '' === $url || '' === esc_url( $url ) ) {
+				continue;
+			}
+			$pos = strpos( $plain, $words );
+			if ( false === $pos ) {
+				continue;
+			}
+			foreach ( $found as $f ) {
+				if ( $pos < $f['end'] && $pos + strlen( $words ) > $f['start'] ) {
+					continue 2;
+				}
+			}
+			$found[] = array(
+				'start' => $pos,
+				'end'   => $pos + strlen( $words ),
+				'words' => $words,
+				'url'   => $url,
+			);
+		}
+		usort(
+			$found,
+			function ( $a, $b ) {
+				return $a['start'] - $b['start'];
+			}
+		);
+		$html = '';
+		$at   = 0;
+		foreach ( $found as $f ) {
+			$html .= esc_html( substr( $plain, $at, $f['start'] - $at ) );
+			$html .= '<a href="' . esc_url( $f['url'] ) . '" target="_blank" rel="noopener">' . esc_html( $f['words'] ) . '</a>';
+			$at    = $f['end'];
+		}
+		return $html . esc_html( substr( $plain, $at ) );
+	}
+
 	/* ------------------------------------------------------------------ Credit line (off unless the owner says yes) */
 
 	/**
-	 * The "Powered by Smarfle" line under a Smarfle block, only when the owner chose to show it.
+	 * The owner's answer for one plugin's "Powered by Smarfle" line: 'yes', 'no' or '' (not asked yet). Each plugin
+	 * has its own answer, so a yes for forms never shows the line under reviews or any other block.
 	 *
+	 * @param string $slug Plugin slug.
+	 * @return string
+	 */
+	public function credit_choice( $slug ) {
+		$settings = $this->settings();
+		$credits  = is_array( $settings['credits'] ) ? $settings['credits'] : array();
+		if ( isset( $credits[ $slug ] ) && in_array( $credits[ $slug ], array( 'yes', 'no' ), true ) ) {
+			return $credits[ $slug ];
+		}
+		// Core 1.3.2 and older asked one question, about forms, so that old answer counts for Booking & Forms only.
+		if ( 'smarfle-booking-forms' === $slug && in_array( $settings['credit'], array( 'yes', 'no' ), true ) ) {
+			return $settings['credit'];
+		}
+		return '';
+	}
+
+	/**
+	 * The "Powered by Smarfle" line under one plugin's block, only when the owner said yes for that plugin.
+	 *
+	 * @param string $slug Plugin whose block is being shown. Released Booking & Forms copies call this without a slug.
 	 * @return string HTML.
 	 */
-	public function credit_html() {
-		if ( 'yes' !== $this->settings()['credit'] ) {
+	public function credit_html( $slug = 'smarfle-booking-forms' ) {
+		if ( 'yes' !== $this->credit_choice( sanitize_key( $slug ) ) ) {
 			return '';
 		}
 		return '<p class="smarfle-credit">' . sprintf(
@@ -633,12 +813,21 @@ final class Smarfle_Core {
 	}
 
 	/**
-	 * The one credit question (WordPress.org guideline 10: off until the owner says yes).
+	 * One plugin's credit question (WordPress.org guideline 10: off until the owner says yes for that plugin).
 	 */
 	public function handle_credit() {
 		$this->guard_admin_post( 'smarfle_credit' );
-		$choice = isset( $_POST['smarfle_credit'] ) && 'yes' === $_POST['smarfle_credit'] ? 'yes' : 'no'; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- guard_admin_post checked the nonce.
-		$this->update_settings( array( 'credit' => $choice ) );
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- guard_admin_post checked the nonce.
+		$slug   = isset( $_POST['smarfle_credit_plugin'] ) ? sanitize_key( wp_unslash( $_POST['smarfle_credit_plugin'] ) ) : '';
+		$choice = isset( $_POST['smarfle_credit'] ) && 'yes' === $_POST['smarfle_credit'] ? 'yes' : 'no';
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		if ( ! $this->shows_credit( $slug ) ) {
+			$this->redirect_page( 'credit_failed' );
+		}
+		$credits          = $this->settings()['credits'];
+		$credits          = is_array( $credits ) ? $credits : array();
+		$credits[ $slug ] = $choice;
+		$this->update_settings( array( 'credits' => $credits ) );
 		$this->redirect_page( 'saved' );
 	}
 
@@ -804,6 +993,7 @@ final class Smarfle_Core {
 			'refresh_wait'      => array( 'warning', __( 'Business info can be refreshed once a day. It also refreshes by itself every week.', 'smarfle-booking-forms' ) ),
 			'refresh_failed'    => array( 'error', __( 'Smarfle did not answer. Your saved copy stays; try again tomorrow.', 'smarfle-booking-forms' ) ),
 			'saved'             => array( 'success', __( 'Saved.', 'smarfle-booking-forms' ) ),
+			'credit_failed'     => array( 'warning', __( 'That Smarfle plugin is not active, so nothing changed.', 'smarfle-booking-forms' ) ),
 		);
 		$notice  = isset( $_GET['smarfle_notice'] ) ? sanitize_key( wp_unslash( $_GET['smarfle_notice'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a message key only.
 		$extra   = apply_filters( 'smarfle_page_notices', array() );
@@ -868,14 +1058,36 @@ final class Smarfle_Core {
 		}
 		echo '</div>';
 
-		// The one credit question, until answered (nothing pre-ticked).
+		// Each plugin's own credit question, until answered (nothing pre-ticked). A yes covers that plugin's blocks only.
 		$settings = $this->settings();
-		if ( $this->is_connected() && '' === $settings['credit'] ) {
-			echo '<div class="smarfle-card"><h2>' . esc_html__( 'Show a small "Powered by Smarfle" line under Smarfle forms?', 'smarfle-booking-forms' ) . '</h2>';
-			echo '<p class="description">' . esc_html__( 'Optional. You can change it any time on this page.', 'smarfle-booking-forms' ) . '</p><div class="smarfle-actions">';
-			$this->post_button( 'smarfle_credit', __( 'Yes, show it', 'smarfle-booking-forms' ), 'button', array( 'smarfle_credit' => 'yes' ) );
-			$this->post_button( 'smarfle_credit', __( 'No thanks', 'smarfle-booking-forms' ), 'button', array( 'smarfle_credit' => 'no' ) );
-			echo '</div></div>';
+		if ( $this->is_connected() ) {
+			foreach ( $this->plugins as $slug => $plugin ) {
+				$question = $this->credit_question( $plugin );
+				if ( '' === $question || '' !== $this->credit_choice( $slug ) ) {
+					continue;
+				}
+				echo '<div class="smarfle-card"><h2>' . esc_html( $question ) . '</h2>';
+				echo '<p class="description">' . esc_html__( 'Optional. You can change it any time on this page.', 'smarfle-booking-forms' ) . '</p><div class="smarfle-actions">';
+				$this->post_button(
+					'smarfle_credit',
+					__( 'Yes, show it', 'smarfle-booking-forms' ),
+					'button',
+					array(
+						'smarfle_credit'        => 'yes',
+						'smarfle_credit_plugin' => $slug,
+					)
+				);
+				$this->post_button(
+					'smarfle_credit',
+					__( 'No thanks', 'smarfle-booking-forms' ),
+					'button',
+					array(
+						'smarfle_credit'        => 'no',
+						'smarfle_credit_plugin' => $slug,
+					)
+				);
+				echo '</div></div>';
+			}
 		}
 
 		foreach ( $this->plugins as $plugin ) {
@@ -893,12 +1105,30 @@ final class Smarfle_Core {
 		wp_nonce_field( 'smarfle_settings' );
 		echo '<p><label for="smarfle_fallback_email"><strong>' . esc_html__( 'When Smarfle cannot take an inquiry, email it to', 'smarfle-booking-forms' ) . '</strong></label><br>';
 		echo '<input type="email" class="regular-text" id="smarfle_fallback_email" name="smarfle_fallback_email" value="' . esc_attr( $settings['fallback_email'] ) . '" placeholder="' . esc_attr( (string) get_option( 'admin_email' ) ) . '"></p>';
-		if ( '' !== $settings['credit'] ) {
-			echo '<p class="description">' . esc_html( 'yes' === $settings['credit'] ? __( 'The "Powered by Smarfle" line is shown.', 'smarfle-booking-forms' ) : __( 'The "Powered by Smarfle" line is hidden.', 'smarfle-booking-forms' ) ) . '</p>';
-		}
 		echo '<p><button type="submit" class="button">' . esc_html__( 'Save', 'smarfle-booking-forms' ) . '</button></p></form>';
-		if ( '' !== $settings['credit'] ) {
-			$this->post_button( 'smarfle_credit', 'yes' === $settings['credit'] ? __( 'Hide the Powered by line', 'smarfle-booking-forms' ) : __( 'Show the Powered by line', 'smarfle-booking-forms' ), 'button-link', array( 'smarfle_credit' => 'yes' === $settings['credit'] ? 'no' : 'yes' ) );
+		// The "Powered by Smarfle" answer of each plugin that shows the line, with a button to change it.
+		foreach ( $this->plugins as $slug => $plugin ) {
+			$choice = $this->shows_credit( $slug ) ? $this->credit_choice( $slug ) : '';
+			if ( '' === $choice ) {
+				continue;
+			}
+			if ( 'yes' === $choice ) {
+				/* translators: %s: Smarfle plugin name, for example Reviews. */
+				$line = sprintf( __( '%s: the "Powered by Smarfle" line is shown.', 'smarfle-booking-forms' ), $plugin['name'] );
+			} else {
+				/* translators: %s: Smarfle plugin name, for example Reviews. */
+				$line = sprintf( __( '%s: the "Powered by Smarfle" line is hidden.', 'smarfle-booking-forms' ), $plugin['name'] );
+			}
+			echo '<p class="description">' . esc_html( $line ) . '</p>';
+			$this->post_button(
+				'smarfle_credit',
+				'yes' === $choice ? __( 'Hide the Powered by line', 'smarfle-booking-forms' ) : __( 'Show the Powered by line', 'smarfle-booking-forms' ),
+				'button-link',
+				array(
+					'smarfle_credit'        => 'yes' === $choice ? 'no' : 'yes',
+					'smarfle_credit_plugin' => $slug,
+				)
+			);
 		}
 		echo '</div></div>';
 	}

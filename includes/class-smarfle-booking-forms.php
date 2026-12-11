@@ -31,9 +31,10 @@ final class Smarfle_Booking_Forms {
 		$core->register_plugin(
 			self::SLUG,
 			array(
-				'name'    => 'Booking & Forms',
-				'version' => SMARFLE_BOOKING_FORMS_VERSION,
-				'section' => array( __CLASS__, 'render_section' ),
+				'name'            => 'Booking & Forms',
+				'version'         => SMARFLE_BOOKING_FORMS_VERSION,
+				'section'         => array( __CLASS__, 'render_section' ),
+				'credit_question' => array( __CLASS__, 'credit_question' ),
 			)
 		);
 		add_action( 'init', array( __CLASS__, 'register_blocks' ) );
@@ -46,6 +47,15 @@ final class Smarfle_Booking_Forms {
 		add_action( 'admin_post_smarfle_bf_test_lead', array( __CLASS__, 'handle_test_lead' ) );
 		add_filter( 'smarfle_page_notices', array( __CLASS__, 'page_notices' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( SMARFLE_BOOKING_FORMS_FILE ), array( __CLASS__, 'action_links' ) );
+	}
+
+	/**
+	 * The question asked before the "Powered by Smarfle" line can show under this plugin's blocks.
+	 *
+	 * @return string
+	 */
+	public static function credit_question() {
+		return __( 'Show a small "Powered by Smarfle" line under your Smarfle booking and contact forms?', 'smarfle-booking-forms' );
 	}
 
 	/**

@@ -161,7 +161,7 @@ final class Smarfle_BF_Render {
 		$html .= self::honeypot();
 		$html .= '<p class="smarfle-form__actions"><button type="submit" class="smarfle-form__button wp-element-button">' . esc_html( $button ) . '</button></p>';
 		$html .= '<p class="smarfle-form__status" role="status" aria-live="polite"></p>';
-		$html .= '</form>' . $core->credit_html() . '</div>';
+		$html .= '</form>' . $core->credit_html( 'smarfle-booking-forms' ) . '</div>';
 		return $html;
 	}
 
@@ -268,7 +268,7 @@ final class Smarfle_BF_Render {
 		if ( '' !== $phone ) {
 			$html .= '<noscript><p>' . esc_html__( 'To book, please call', 'smarfle-booking-forms' ) . ' <a href="' . esc_url( 'tel:' . preg_replace( '/[^0-9+]/', '', $phone ) ) . '">' . esc_html( $phone ) . '</a>.</p></noscript>';
 		}
-		$html .= '</div>' . $core->credit_html() . '</div>';
+		$html .= '</div>' . $core->credit_html( 'smarfle-booking-forms' ) . '</div>';
 		return $html;
 	}
 
